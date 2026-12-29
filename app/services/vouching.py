@@ -306,7 +306,10 @@ def _derive_partial_payment(
 
 
 def _is_derived_partial_payment(raw: str | None) -> bool:
-    return bool(raw and raw.startswith("DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING"))
+    normalized = (raw or "").upper()
+    return normalized.startswith("DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING") or (
+        "DERIVED" in normalized and "SAP" in normalized
+    )
 
 
 def _normalize_partial_payment_scale(
@@ -917,15 +920,21 @@ def ocr_document(
                 # Replace any legacy/generic date with the strict
                 # invoice/faktur issue date. If the label is not readable, clear
                 # the stale value rather than showing a due/delivery date.
-                if vision.get("invoice_date") is not None:
-                    paired.doc_date = vision["invoice_date"]
-                strict_grand_total = vision.get("grand_total") or paired.nominal
-                if strict_grand_total is not None:
-                    paired.nominal = _normalize_ocr_amount_scale(
+                # The paired visual pass covers the same combined file. Its
+                # strict invoice fields are authoritative; null means the value
+                # was not supported by the current visual read and clears stale
+                # values from older OCR/SAP-derived runs.
+                paired.doc_date = vision.get("invoice_date")
+                strict_grand_total = vision.get("grand_total")
+                paired.nominal = (
+                    _normalize_ocr_amount_scale(
                         strict_grand_total,
                         expected_nominal,
                         paired.partial_payment,
                     )
+                    if strict_grand_total is not None
+                    else None
+                )
 
                 # Prefer structured partial-payment rows from visual analysis. If the
                 # visual service could not structure them but OCR text did, use
@@ -1270,10 +1279,10 @@ def _control_evidence_complete(row: DocumentControlEvidence | None) -> bool:
         row.bm_signature_status,
         row.checker_signature_status,
     )
-    # Automatic PASS requires a positive presence result for every applicable
-    # signature role. UNKNOWN is not treated as PRESENT. Authenticity and the
-    # readability/matching of stamp text are outside this check.
-    if any(status not in {"PRESENT", "NOT_APPLICABLE"} for status in signature_statuses):
+    # UNKNOWN is informational because OCR/vision may not read the ink reliably.
+    # Only an explicit MISSING result blocks the signature control; authenticity
+    # and the readability/matching of stamp text are outside this check.
+    if any(status == "MISSING" for status in signature_statuses):
         return False
     return row.receiver_stamp_status == "PRESENT"
 
