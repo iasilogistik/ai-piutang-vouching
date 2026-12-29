@@ -177,7 +177,6 @@ Baca SELURUH halaman yang diberikan. Return ONLY valid JSON tanpa markdown denga
   "outstanding_amount": number|null,
   "spj_number": string|null,
   "delivery_order_number": string|null,
-  "receiver_name": string|null,
   "partial_payments": [
     {{"amount": number, "date": "YYYY-MM-DD"|null, "reference": string|null}}
   ],
