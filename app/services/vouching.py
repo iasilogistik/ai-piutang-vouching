@@ -200,7 +200,7 @@ def _parse_date(value: str | None) -> date | None:
 
     # Repair common scan OCR spacing errors: 15Juli 2026 and 15Juli2026.
     month_pattern = "|".join(_INDONESIAN_MONTHS)
-    raw = re.sub(rf"(?i)(?<=\d)(?=(?:{month_pattern})\b)", " ", raw)
+    raw = re.sub(rf"(?i)(?<=\d)(?=(?:{month_pattern}))", " ", raw)
     raw = re.sub(r"(?i)(?<=[a-z])(?=\d{4}\b)", " ", raw)
     raw = _norm(raw.replace(",", " "))
     if not raw:
