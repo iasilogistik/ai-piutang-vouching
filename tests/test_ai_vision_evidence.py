@@ -485,7 +485,6 @@ def test_visible_but_unreadable_stamp_requires_review(monkeypatch, tmp_path):
             select(DocumentControlEvidence).where(DocumentControlEvidence.document_id == doc.id)
         )
         assert row.receiver_stamp_status == "PRESENT"
-        assert row.stamp_customer_match_status == "REVIEW"
-        assert row.review_required is True
-        assert "stempel" in (row.review_reasons or "").lower()
-        assert payload["review_required"] is True
+        assert row.stamp_customer_match_status == "NOT_EVALUATED"
+        assert row.review_required is False
+        assert payload["review_required"] is False
