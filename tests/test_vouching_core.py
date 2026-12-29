@@ -208,3 +208,62 @@ def test_partial_payment_is_not_derived_from_total_and_outstanding_without_payme
 
     assert amount is None
     assert raw is None
+
+
+def test_spj_normalization_recovers_spaces_inside_official_branch_code():
+    fields = parse_document_fields(
+        "SURAT PERINTAH JALAN\n"
+        "No SPJ: SPJ/S4 1C/202608/2501787882\n"
+        "Tanggal Pengiriman: 24-08-2026"
+    )
+
+    assert fields["no_spj_raw"] == "SPJ/S4 1C/202608/2501787882"
+    assert fields["no_spj"] == "2501787882"
+    assert _normalize_spj_number("SPJ/S4 1C/202608/2501787882") == "2501787882"
+
+
+def test_invoice_date_parser_recovers_ocr_missing_spaces_in_indonesian_month():
+    assert _parse_date("15Juli 2026") == date(2026, 7, 15)
+    assert _parse_date("15Juli2026") == date(2026, 7, 15)
+
+    fields = parse_document_fields(
+        "Billing Document: 8501692627\n"
+        "Tanggal Faktur: 15Juli 2026\n"
+        "Jatuh Tempo: 10/09/2026\n"
+        "Grand Total: 2.637.230"
+    )
+    assert fields["doc_date"] == date(2026, 7, 15)
+
+
+def test_partial_payment_is_derived_only_from_physical_grand_total_and_outstanding():
+    fields = parse_document_fields(
+        "Billing Document: 8500400001\n"
+        "Tanggal Faktur: 24/08/2026\n"
+        "Grand Total: Rp5.644.800\n"
+        "Outstanding: Rp1.144.600"
+    )
+
+    assert fields["nominal"] == Decimal("5644800.00")
+    assert fields["outstanding_amount"] == Decimal("1144600.00")
+    assert fields["partial_payment"] == Decimal("4500200.00")
+    assert "DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING" in fields["partial_payment_raw"]
+
+
+def test_explicit_partial_payment_takes_precedence_over_derived_difference():
+    fields = parse_document_fields(
+        "Grand Total: 10.000.000\n"
+        "Outstanding: 9.000.000\n"
+        "Payment Received: 500.000"
+    )
+
+    assert fields["partial_payment"] == Decimal("500000.00")
+
+
+def test_due_date_is_not_parsed_as_outstanding_amount():
+    fields = parse_document_fields(
+        "Grand Total: 2.637.230\n"
+        "Due Date: 23/09/2026"
+    )
+
+    assert fields["outstanding_amount"] is None
+    assert fields["partial_payment"] is None
