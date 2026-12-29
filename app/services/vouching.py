@@ -626,15 +626,26 @@ def parse_document_fields(text: str) -> dict[str, Any]:
         r"Nomor\s+Faktur\s*[:#-]?\s*([0-9]+)",
     ])
 
-    # Capture the complete official reference, allowing OCR spaces inside the branch code.
+    # Capture the complete official reference even when OCR wraps its branch
+    # code onto another line, then keep only its final transaction number.
+    compact_spj_text = re.sub(r"\s+", "", text or "")
+    official_spj_compact = re.search(
+        r"SPJ[/\\-][A-Z0-9]{2,20}[/\\-]\d{6}[/\\-]\d{8,12}(?!\d)",
+        compact_spj_text,
+        re.IGNORECASE,
+    )
     official_spj = re.search(
         r"(?im)\b(SPJ\s*[/\\-]\s*[A-Z0-9][A-Z0-9 \t]{1,20}\s*[/\\-]\s*\d{6}\s*[/\\-]\s*\d{8,12})\b",
         text,
     )
-    no_spj_raw = _norm(official_spj.group(1)) if official_spj else grab([
-        r"(?im)^\s*(?:No\.?\s*SPJ|Nomor\s+SPJ)\s*[:#-]?\s*([^\r\n]+)",
-        r"\b(SPJ/[A-Z0-9./-]+)",
-    ])
+    no_spj_raw = (
+        official_spj_compact.group(0)
+        if official_spj_compact
+        else (_norm(official_spj.group(1)) if official_spj else grab([
+            r"(?im)^\s*(?:No\.?\s*SPJ|Nomor\s+SPJ)\s*[:#-]?\s*([^\r\n]+)",
+            r"\b(SPJ/[A-Z0-9./-]+)",
+        ]))
+    )
     no_spj = _normalize_spj_number(no_spj_raw)
 
     date_raw = grab([
