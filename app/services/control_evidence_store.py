@@ -258,17 +258,13 @@ def _vision_evidence(vision: dict[str, Any], *, expected_customer: str | None) -
     raw_stamp_status = str(stamp_value.get("status") or "UNCLEAR").upper()
     stamp_status = "UNKNOWN" if raw_stamp_status == "UNCLEAR" else raw_stamp_status
     stamp_text = stamp_value.get("text")
-    stamp_match = compare_stamp_to_customer(stamp_text, expected_customer)
-    if stamp_status == "PRESENT" and not stamp_text:
-        # Stamp presence alone is not enough for automatic PASS. If the stamp is
-        # visually present but its wording cannot be read, route it to REVIEW so
-        # a human only checks the ambiguous stamp rather than trusting a false
-        # positive.
-        stamp_match = {
-            "status": "REVIEW",
-            "confidence": stamp_value.get("confidence") or 0.0,
-            "remarks": "Stempel terlihat, tetapi tulisan/nama stempel belum terbaca jelas; perlu review.",
-        }
+    # This workflow evaluates stamp presence only. Reading or matching the
+    # stamp's printed name is informational and must not block automatic PASS.
+    stamp_match = {
+        "status": "NOT_EVALUATED",
+        "confidence": stamp_value.get("confidence") or 0.0,
+        "remarks": "Pemeriksaan hanya memastikan keberadaan stempel; nama stempel tidak dievaluasi.",
+    }
     result["receiver_stamp"] = {
         "status": stamp_status if stamp_status in {"PRESENT", "MISSING", "UNKNOWN"} else "UNKNOWN",
         "confidence": stamp_value.get("confidence") or 0.0,
@@ -293,10 +289,6 @@ def _vision_evidence(vision: dict[str, Any], *, expected_customer: str | None) -
     stamp = result["receiver_stamp"]
     if stamp["status"] != "PRESENT":
         review_reasons.append(stamp.get("remarks") or "Stempel penerima belum dapat dipastikan.")
-    stamp_match = stamp.get("customer_match", {})
-    if stamp_match.get("status") == "REVIEW":
-        review_reasons.append(stamp_match.get("remarks") or "Nama stempel perlu dicek reviewer.")
-
     for key in role_map.values():
         value = result[key]
         if value["status"] == "MISSING":
@@ -373,7 +365,10 @@ def analyze_and_persist_control_evidence(
             ocr_path = temporary_path
         try:
             text, engine = extract_text(ocr_path)
-            if vision_result is None and vision_available() and not text:
+            # Signatures and stamps are visual controls even when a PDF has a
+            # selectable text layer. Always request one visual pass unless the
+            # caller already supplied the result from the document OCR step.
+            if vision_result is None and vision_available():
                 vision_result = analyze_document_vision(
                     ocr_path,
                     file_name=document.file_name,
