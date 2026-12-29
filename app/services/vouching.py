@@ -390,6 +390,39 @@ def _net_document_amount(nominal: Decimal | int | float | None, billing_partial:
     return (nominal - Decimal(str(billing_partial or 0)) - Decimal(str(spj_partial or 0))).quantize(Decimal("0.01"))
 
 
+def _resolve_partial_payment_sources(
+    billing_partial: Decimal | int | float | None,
+    spj_partial: Decimal | int | float | None,
+) -> tuple[Decimal, Decimal, bool, str | None]:
+    """Avoid deducting the same payment twice when it appears on Billing and SPJ.
+
+    Billing is the primary source. If both documents show the same amount, count
+    it once. If both show different amounts, do not add them without evidence
+    that they are separate installments; return a review note instead.
+    """
+    billing_value = Decimal(str(billing_partial or 0)).quantize(Decimal("0.01"))
+    spj_value = Decimal(str(spj_partial or 0)).quantize(Decimal("0.01"))
+    if billing_value <= 0 and spj_value <= 0:
+        return Decimal("0.00"), Decimal("0.00"), False, None
+    if billing_value <= 0:
+        return Decimal("0.00"), spj_value, False, None
+    if spj_value <= 0:
+        return billing_value, Decimal("0.00"), False, None
+    if abs(billing_value - spj_value) <= Decimal("1.00"):
+        return (
+            billing_value,
+            Decimal("0.00"),
+            False,
+            "Nilai partial Billing dan SPJ sama/berbeda dalam toleransi Rp1; dikurangkan satu kali untuk menghindari double counting.",
+        )
+    return (
+        billing_value,
+        Decimal("0.00"),
+        True,
+        "Nominal partial pada Billing dan SPJ berbeda; tidak dijumlahkan otomatis untuk menghindari double counting.",
+    )
+
+
 def save_document(
     db: Session,
     upload: UploadFile,
@@ -1120,7 +1153,12 @@ def reconcile_batch(db: Session, batch_id: int, *, branch: str | None = None) ->
                         "SPJ belum lengkap: nomor SPJ belum tersedia/terbaca pada Billing dan evidence pasangan tidak ditemukan. "
                         "Proses reconciliation tetap dilanjutkan."
                     )
-            billing_partial = physical.partial_payment or Decimal("0.00")
+            billing_partial, spj_partial, partial_conflict, source_note = _resolve_partial_payment_sources(
+                physical.partial_payment,
+                spj_partial,
+            )
+            if source_note:
+                partial_note = f"{partial_note}; {source_note}" if partial_note else source_note
             net_nominal = _net_document_amount(physical.nominal, billing_partial, spj_partial)
             difference = sap.nominal - net_nominal if net_nominal is not None else Decimal("0.00")
 
@@ -1150,6 +1188,8 @@ def reconcile_batch(db: Session, batch_id: int, *, branch: str | None = None) ->
             if not billing_match:
                 status = "EXCEPTION"
             elif not nominal_evaluated:
+                status = "REVIEW"
+            elif partial_conflict:
                 status = "REVIEW"
             elif nominal_conflict or date_conflict:
                 status = "EXCEPTION"
