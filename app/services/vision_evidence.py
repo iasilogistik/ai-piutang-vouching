@@ -182,7 +182,7 @@ Baca SELURUH halaman yang diberikan. Return ONLY valid JSON tanpa markdown denga
     {{"amount": number, "date": "YYYY-MM-DD"|null, "reference": string|null}}
   ],
   "signatures": {{
-    "receiver": {{"status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE","confidence":0.0,"page_number":1|null}},
+    "receiver": {{"status":"PRESENT|MISSING|UNCLEAR","confidence":0.0,"page_number":1|null}},
     "driver": {{"status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE","confidence":0.0,"page_number":1|null}},
     "security": {{"status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE","confidence":0.0,"page_number":1|null}},
     "bm": {{"status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE","confidence":0.0,"page_number":1|null}},
