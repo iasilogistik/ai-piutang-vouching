@@ -305,6 +305,10 @@ def _derive_partial_payment(
     return paid if paid > 0 else None
 
 
+def _is_derived_partial_payment(raw: str | None) -> bool:
+    return bool(raw and raw.startswith("DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING"))
+
+
 def _normalize_partial_payment_scale(
     partial_payment: Decimal | int | float | None,
     gross_nominal: Decimal | int | float | None,
@@ -786,32 +790,26 @@ def ocr_document(
                         or fields.get("outstanding_amount")
                     )
                     derived_partial = _derive_partial_payment(gross_amount, outstanding_amount)
-                    partial = (
-                        vision_partial
-                        if vision_partial is not None
-                        else (
-                            fallback_partial
-                            if fallback_partial is not None
-                            else (fields.get("partial_payment") or derived_partial)
+                    local_partial = fields.get("partial_payment")
+                    local_partial_raw = fields.get("partial_payment_raw")
+                    if vision_partial is not None and not _is_derived_partial_payment(vision_partial_raw):
+                        partial, partial_raw = vision_partial, vision_partial_raw
+                    elif fallback_partial is not None:
+                        partial, partial_raw = fallback_partial, fallback_raw
+                    elif local_partial is not None and not _is_derived_partial_payment(local_partial_raw):
+                        partial, partial_raw = local_partial, local_partial_raw
+                    elif vision_partial is not None:
+                        partial, partial_raw = vision_partial, vision_partial_raw
+                    elif local_partial is not None:
+                        partial, partial_raw = local_partial, local_partial_raw
+                    else:
+                        partial = derived_partial
+                        partial_raw = (
+                            f"DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING | "
+                            f"Grand Total={gross_amount} | Outstanding={outstanding_amount}"
+                            if derived_partial is not None
+                            else None
                         )
-                    )
-                    partial_raw = (
-                        vision_partial_raw
-                        if vision_partial is not None
-                        else (
-                            fallback_raw
-                            if fallback_partial is not None
-                            else (
-                                fields.get("partial_payment_raw")
-                                or (
-                                    f"DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING | "
-                                    f"Grand Total={gross_amount} | Outstanding={outstanding_amount}"
-                                    if derived_partial is not None
-                                    else None
-                                )
-                            )
-                        )
-                    )
                     partial, corrected = _normalize_partial_payment_scale(
                         partial,
                         gross_amount,
@@ -941,31 +939,25 @@ def ocr_document(
                     strict_grand_total,
                     vision.get("outstanding_amount") or fallback_outstanding,
                 )
-                paired_partial = (
-                    vision_partial
-                    if vision_partial is not None
-                    else (
-                        fallback_partial
-                        if fallback_partial is not None
-                        else (paired.partial_payment or derived_partial)
+                paired_existing_raw = paired.partial_payment_raw
+                if vision_partial is not None and not _is_derived_partial_payment(vision_partial_raw):
+                    paired_partial, paired_partial_raw = vision_partial, vision_partial_raw
+                elif fallback_partial is not None:
+                    paired_partial, paired_partial_raw = fallback_partial, fallback_raw
+                elif paired.partial_payment is not None and not _is_derived_partial_payment(paired_existing_raw):
+                    paired_partial, paired_partial_raw = paired.partial_payment, paired_existing_raw
+                elif vision_partial is not None:
+                    paired_partial, paired_partial_raw = vision_partial, vision_partial_raw
+                elif paired.partial_payment is not None:
+                    paired_partial, paired_partial_raw = paired.partial_payment, paired_existing_raw
+                else:
+                    paired_partial = derived_partial
+                    paired_partial_raw = (
+                        f"DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING | "
+                        f"Grand Total={strict_grand_total} | Outstanding={vision.get('outstanding_amount') or fallback_outstanding}"
+                        if derived_partial is not None
+                        else None
                     )
-                )
-                paired_partial_raw = (
-                    vision_partial_raw
-                    if vision_partial is not None
-                    else (
-                        fallback_raw
-                        if fallback_partial is not None
-                        else (
-                            paired.partial_payment_raw
-                            or (
-                                f"DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING | Grand Total={strict_grand_total}"
-                                if derived_partial is not None
-                                else None
-                            )
-                        )
-                    )
-                )
                 paired_partial, corrected = _normalize_partial_payment_scale(
                     paired_partial,
                     strict_grand_total,
