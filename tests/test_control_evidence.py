@@ -98,3 +98,23 @@ def test_explicit_missing_signature_still_requires_review():
     assert result["checker_signature"]["status"] == "MISSING"
     assert result["review_required"] is True
     assert result["review_focus"] == "SIGNATURE_MISSING"
+
+
+def test_visual_stamp_presence_does_not_require_readable_stamp_name():
+    from app.services.control_evidence_store import _vision_evidence
+
+    roles = ("receiver", "driver", "security", "bm", "checker")
+    vision = {
+        "signatures": {
+            role: {"status": "PRESENT", "confidence": 0.95, "page_number": 1}
+            for role in roles
+        },
+        "stamp": {"status": "PRESENT", "text": None, "confidence": 0.95, "page_number": 1},
+    }
+
+    evidence = _vision_evidence(vision, expected_customer="TOKO SANTOSO")
+
+    assert evidence["receiver_stamp"]["status"] == "PRESENT"
+    assert evidence["receiver_stamp"]["customer_match"]["status"] == "NOT_EVALUATED"
+    assert evidence["review_required"] is False
+    assert evidence["bm_signature"]["status"] == "PRESENT"

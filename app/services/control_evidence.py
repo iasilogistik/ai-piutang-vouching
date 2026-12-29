@@ -199,10 +199,8 @@ def analyze_spj_control_evidence(text: str, expected_customer: str | None = None
     stamp = result["receiver_stamp"]
     if stamp["status"] != STATUS_PRESENT:
         review_reasons.append(stamp.get("remarks") or "Stempel penerima belum dapat dipastikan.")
-    stamp_match = stamp.get("customer_match", {})
-    if stamp_match.get("status") == STATUS_REVIEW:
-        review_reasons.append(stamp_match.get("remarks") or "Nama stempel perlu dicek reviewer.")
-
+    # Customer-name matching is not a required control in this workflow;
+    # the reviewer gate is based on visible stamp/signature presence only.
     for key, value in result.items():
         if key == "receiver_stamp":
             continue

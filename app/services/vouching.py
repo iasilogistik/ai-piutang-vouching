@@ -53,24 +53,29 @@ def _norm_key(value: str | None) -> str | None:
 
 
 def _normalize_spj_number(value: str | None) -> str | None:
-    """Return only the numeric transaction number from a credible SPJ reference."""
+    """Return only the final transaction number from an official SPJ reference.
+
+    OCR frequently inserts spaces inside the branch code, for example:
+    SPJ/S4 1C/202608/2501787882. Remove whitespace before validating the
+    official reference so the final 8-12 digit transaction number is retained.
+    """
     raw = _norm(value)
     if not raw:
         return None
 
-    compact = re.sub(r"\s+", "", raw)
+    compact = re.sub(r"\s+", "", raw).upper()
     if re.fullmatch(r"\d{8,12}", compact):
         return compact
 
     official = re.search(
-        r"\bSPJ\s*[/\\-]\s*[A-Z0-9]{2,10}\s*[/\\-]\s*\d{6}\s*[/\\-]\s*(\d{8,12})\b",
-        raw,
+        r"SPJ[/\\-][A-Z0-9]{2,20}[/\\-]\d{6}[/\\-](\d{8,12})(?!\d)",
+        compact,
         re.IGNORECASE,
     )
     if official:
         return official.group(1)
 
-    match = re.search(r"(?<![A-Za-z0-9])(\d{8,12})(?![A-Za-z0-9])", raw)
+    match = re.search(r"(?<!\d)(\d{8,12})(?!\d)", compact)
     return match.group(1) if match else None
 
 def _billing_document_from_filename(file_name: str | None) -> str | None:
@@ -192,6 +197,15 @@ def _parse_date(value: str | None) -> date | None:
     raw = _norm(value)
     if not raw:
         return None
+
+    # Repair common scan OCR spacing errors: 15Juli 2026 and 15Juli2026.
+    month_pattern = "|".join(_INDONESIAN_MONTHS)
+    raw = re.sub(rf"(?i)(?<=\d)(?=(?:{month_pattern}))", " ", raw)
+    raw = re.sub(r"(?i)(?<=[a-z])(?=\d{4}\b)", " ", raw)
+    raw = _norm(raw.replace(",", " "))
+    if not raw:
+        return None
+
     for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d.%m.%Y"):
         try:
             return datetime.strptime(raw, fmt).date()
@@ -210,9 +224,9 @@ def _parse_date(value: str | None) -> date | None:
 
 def _extract_partial_payments(text: str) -> tuple[Decimal | None, str | None]:
     patterns = [
-        r"(?:Pembayaran\s+(?:Partial|Parsial)|(?:Partial|Parsial)\s+Payment|Bayar\s+(?:Partial|Parsial)|Partial)\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,:\s-]*)",
-        r"(?:Payment\s+Received|Payment\s+Paid|Amount\s+Paid|Paid\s+Amount|Total\s+Paid|Total\s+Payment|Payment\s+Amount|Jumlah\s+Dibayar|Nilai\s+Bayar|Total\s+Bayar|Jumlah\s+Pembayaran|Pembayaran\s+(?:Diterima|Sebelumnya|Terdahulu)|Telah\s+Dibayar|Sudah\s+Dibayar)\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,:\s-]*)",
-        r"(?:DP|Down\s+Payment|Uang\s+Muka)\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,:\s-]*)",
+        r"(?:Pembayaran\s+(?:Partial|Parsial)|(?:Partial|Parsial)\s+Payment|Bayar\s+(?:Partial|Parsial)|Partial)\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,: \t-]*)",
+        r"(?:Payment\s+Received|Payment\s+Paid|Amount\s+Paid|Paid\s+Amount|Total\s+Paid|Total\s+Payment|Payment\s+Amount|Jumlah\s+Dibayar|Nilai\s+Bayar|Total\s+Bayar|Jumlah\s+Pembayaran|Pembayaran\s+(?:Diterima|Sebelumnya|Terdahulu)|Telah\s+Dibayar|Sudah\s+Dibayar)\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,: \t-]*)",
+        r"(?:DP|Down\s+Payment|Uang\s+Muka)\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,: \t-]*)",
     ]
     amounts: list[Decimal] = []
     raw_matches: list[str] = []
@@ -256,6 +270,48 @@ def _extract_partial_payments(text: str) -> tuple[Decimal | None, str | None]:
         if not any(abs(amount - existing) <= Decimal("0.01") for existing in unique_amounts):
             unique_amounts.append(amount)
     return sum(unique_amounts, Decimal("0.00")).quantize(Decimal("0.01")), "; ".join(raw_matches)
+
+
+def _extract_outstanding_amount(text: str) -> tuple[Decimal | None, str | None]:
+    """Read a printed outstanding/balance amount from the physical Billing.
+
+    This does not use SAP. It is only used with the Billing's own Grand Total
+    to derive a previously paid amount when both printed figures are available.
+    """
+    pattern = (
+        r"(?im)^\s*(?:Total\s+Outstanding|Outstanding(?:\s+Amount)?|Sisa\s+Tagihan|"
+        r"Sisa\s+Pembayaran|Saldo\s+Terutang|Balance\s+Due|Amount\s+Due|Net\s+Outstanding)"
+        r"\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,: \t-]*)"
+    )
+    match = re.search(pattern, text or "")
+    if not match:
+        return None, None
+    amount = _parse_amount(match.group(1))
+    return (amount, _norm(match.group(0)) or match.group(0)) if amount is not None else (None, None)
+
+
+def _derive_partial_payment(
+    gross_nominal: Decimal | int | float | None,
+    outstanding_amount: Decimal | int | float | None,
+) -> Decimal | None:
+    """Derive payment only from two amounts explicitly printed on the evidence."""
+    if gross_nominal is None or outstanding_amount is None:
+        return None
+    gross = Decimal(str(gross_nominal)).quantize(Decimal("0.01"))
+    outstanding = Decimal(str(outstanding_amount)).quantize(Decimal("0.01"))
+    if gross <= 0 or outstanding < 0 or outstanding > gross:
+        return None
+    paid = (gross - outstanding).quantize(Decimal("0.01"))
+    return paid if paid > 0 else None
+
+
+def _is_derived_partial_payment(raw: str | None) -> bool:
+    return (raw or "").upper().startswith("DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING")
+
+
+def _is_legacy_sap_derived_partial(raw: str | None) -> bool:
+    normalized = (raw or "").upper()
+    return "DERIVED" in normalized and "SAP" in normalized
 
 
 def _normalize_partial_payment_scale(
@@ -341,6 +397,39 @@ def _net_document_amount(nominal: Decimal | int | float | None, billing_partial:
         return None
     nominal = Decimal(str(nominal))
     return (nominal - Decimal(str(billing_partial or 0)) - Decimal(str(spj_partial or 0))).quantize(Decimal("0.01"))
+
+
+def _resolve_partial_payment_sources(
+    billing_partial: Decimal | int | float | None,
+    spj_partial: Decimal | int | float | None,
+) -> tuple[Decimal, Decimal, bool, str | None]:
+    """Avoid deducting the same payment twice when it appears on Billing and SPJ.
+
+    Billing is the primary source. If both documents show the same amount, count
+    it once. If both show different amounts, do not add them without evidence
+    that they are separate installments; return a review note instead.
+    """
+    billing_value = Decimal(str(billing_partial or 0)).quantize(Decimal("0.01"))
+    spj_value = Decimal(str(spj_partial or 0)).quantize(Decimal("0.01"))
+    if billing_value <= 0 and spj_value <= 0:
+        return Decimal("0.00"), Decimal("0.00"), False, None
+    if billing_value <= 0:
+        return Decimal("0.00"), spj_value, False, None
+    if spj_value <= 0:
+        return billing_value, Decimal("0.00"), False, None
+    if abs(billing_value - spj_value) <= Decimal("1.00"):
+        return (
+            billing_value,
+            Decimal("0.00"),
+            False,
+            "Nilai partial Billing dan SPJ sama/berbeda dalam toleransi Rp1; dikurangkan satu kali untuk menghindari double counting.",
+        )
+    return (
+        billing_value,
+        Decimal("0.00"),
+        True,
+        "Nominal partial pada Billing dan SPJ berbeda; tidak dijumlahkan otomatis untuk menghindari double counting.",
+    )
 
 
 def save_document(
@@ -537,33 +626,58 @@ def parse_document_fields(text: str) -> dict[str, Any]:
         r"Nomor\s+Faktur\s*[:#-]?\s*([0-9]+)",
     ])
 
-    no_spj_raw = grab([
-        r"\b(SPJ\s*/\s*[A-Z0-9]+\s*/\s*\d{6}\s*/\s*\d{8,12})\b",
-        r"No\.?\s*SPJ\s*[:#-]?\s*([A-Z0-9./-]+)",
-        r"Nomor\s+SPJ\s*[:#-]?\s*([A-Z0-9./-]+)",
-    ])
-    if not no_spj_raw:
-        no_spj_raw = grab([r"\b(SPJ/[A-Z0-9./-]+)"])
+    # Capture the complete official reference even when OCR wraps its branch
+    # code onto another line, then keep only its final transaction number.
+    compact_spj_text = re.sub(r"\s+", "", text or "")
+    official_spj_compact = re.search(
+        r"SPJ[/\\-][A-Z0-9]{2,20}[/\\-]\d{6}[/\\-]\d{8,12}(?!\d)",
+        compact_spj_text,
+        re.IGNORECASE,
+    )
+    official_spj = re.search(
+        r"(?im)\b(SPJ\s*[/\\-]\s*[A-Z0-9][A-Z0-9 \t]{1,20}\s*[/\\-]\s*\d{6}\s*[/\\-]\s*\d{8,12})\b",
+        text,
+    )
+    no_spj_raw = (
+        official_spj_compact.group(0)
+        if official_spj_compact
+        else (_norm(official_spj.group(1)) if official_spj else grab([
+            r"(?im)^\s*(?:No\.?\s*SPJ|Nomor\s+SPJ)\s*[:#-]?\s*([^\r\n]+)",
+            r"\b(SPJ/[A-Z0-9./-]+)",
+        ]))
+    )
     no_spj = _normalize_spj_number(no_spj_raw)
 
     date_raw = grab([
-        r"(?:Invoice\s*Date|Date\s+of\s+Invoice|Tanggal\s+Faktur(?:\s+Pajak)?|Tgl\.?\s+Faktur(?:\s+Pajak)?|Tanggal\s+Invoice|Tgl\.?\s+Invoice)\s*[:#-]?\s*([0-9A-Za-z./-]+(?:\s+[A-Za-z]+\s+\d{4})?)",
+        r"(?:Invoice\s*Date|Date\s+of\s+Invoice|Tanggal\s+Faktur(?:\s+Pajak)?|Tgl\.?\s+Faktur(?:\s+Pajak)?|Tanggal\s+Invoice|Tgl\.?\s+Invoice)\s*[:#-]?\s*(\d{1,2}\s*[A-Za-z]+\s*,?\s*\d{4}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{2}-\d{2})",
     ])
 
     nominal_raw = grab([
-        r"Grand\s*Total\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,:\s-]*)",
-        r"Total\s*Bayar\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,:\s-]*)",
-        r"(?:^|\n)\s*Total\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,:\s-]*)",
-        r"Nominal\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,:\s-]*)",
+        r"Grand\s*Total\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,: \t-]*)",
+        r"Total\s*Bayar\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,: \t-]*)",
+        r"(?:^|\n)\s*Total\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,: \t-]*)",
+        r"Nominal\s*[:#-]?\s*(?:Rp\.?\s*)?([0-9][0-9.,: \t-]*)",
     ])
+    nominal = _parse_amount(nominal_raw)
+    outstanding_amount, outstanding_amount_raw = _extract_outstanding_amount(text)
     partial_payment, partial_payment_raw = _extract_partial_payments(text)
+    if partial_payment is None:
+        partial_payment = _derive_partial_payment(nominal, outstanding_amount)
+        if partial_payment is not None:
+            partial_payment_raw = (
+                f"DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING | "
+                f"Grand Total={nominal} | Outstanding={outstanding_amount}"
+            )
+
     return {
         "billing_document_raw": billing,
         "billing_document": _norm_key(billing),
         "no_spj_raw": no_spj_raw,
         "no_spj": no_spj,
         "doc_date": _parse_date(date_raw),
-        "nominal": _parse_amount(nominal_raw),
+        "nominal": nominal,
+        "outstanding_amount_raw": outstanding_amount_raw,
+        "outstanding_amount": outstanding_amount,
         "partial_payment_raw": partial_payment_raw,
         "partial_payment": partial_payment,
     }
@@ -607,6 +721,11 @@ def ocr_document(
                 )
             )
             or (doc.document_type == "SPJ" and not fields.get("no_spj"))
+            or (
+                doc.document_type == "BILLING"
+                and fields.get("partial_payment") is None
+                and fields.get("outstanding_amount") is None
+            )
         )
         if critical_missing and vision_available():
             vision = analyze_document_vision(
@@ -637,7 +756,14 @@ def ocr_document(
                         if not fields.get(norm_key) and local_fields.get(norm_key):
                             fields[raw_key] = local_fields.get(raw_key)
                             fields[norm_key] = local_fields.get(norm_key)
-                    for key in ("doc_date", "nominal", "partial_payment_raw", "partial_payment"):
+                    for key in (
+                        "doc_date",
+                        "nominal",
+                        "outstanding_amount_raw",
+                        "outstanding_amount",
+                        "partial_payment_raw",
+                        "partial_payment",
+                    ):
                         if fields.get(key) is None and local_fields.get(key) is not None:
                             fields[key] = local_fields.get(key)
 
@@ -651,13 +777,14 @@ def ocr_document(
                     fields["no_spj_raw"] = vision["spj_number"]
                     fields["no_spj"] = _normalize_spj_number(vision["spj_number"])
                 if doc.document_type == "BILLING":
-                    # Accuracy-first physical fields: when visual Billing analysis
-                    # runs, only explicit fields from the selected Billing/Invoice/
-                    # Faktur page are authoritative. Null clears stale generic OCR
-                    # values rather than retaining a due/delivery date or unrelated
-                    # amount from another page in the combined PDF.
-                    fields["doc_date"] = vision.get("invoice_date")
-                    fields["nominal"] = vision.get("grand_total")
+                    # Prefer visual values when actually read. Preserve a valid
+                    # text-layer invoice date/total when the visual pass returns null.
+                    if vision.get("invoice_date") is not None:
+                        fields["doc_date"] = vision["invoice_date"]
+                    if vision.get("grand_total") is not None:
+                        fields["nominal"] = vision["grand_total"]
+                    if vision.get("outstanding_amount") is not None:
+                        fields["outstanding_amount"] = vision["outstanding_amount"]
                 else:
                     if fields.get("doc_date") is None and vision.get("invoice_date") is not None:
                         fields["doc_date"] = vision["invoice_date"]
@@ -665,15 +792,43 @@ def ocr_document(
                         fields["nominal"] = vision["grand_total"]
                 vision_partial, vision_partial_raw = partial_payment_summary(vision)
                 if doc.document_type == "BILLING":
-                    # Prefer structured visual output, then an OCR-tolerant parse
-                    # of the selected Billing page only.
-                    billing_text = str(vision.get("billing_ocr_text") or "")
+                    # Prefer structured visual payment history, then text-layer
+                    # evidence. If neither contains an explicit payment but both
+                    # Grand Total and Outstanding are printed, derive the paid
+                    # amount from those two physical-document values.
+                    billing_text = str(vision.get("billing_ocr_text") or vision.get("ocr_text") or "")
                     fallback_partial, fallback_raw = _extract_partial_payments(billing_text)
-                    partial = vision_partial if vision_partial is not None else fallback_partial
-                    partial_raw = vision_partial_raw if vision_partial is not None else fallback_raw
+                    fallback_outstanding, _ = _extract_outstanding_amount(billing_text)
+                    gross_amount = vision.get("grand_total") or fields.get("nominal")
+                    outstanding_amount = (
+                        vision.get("outstanding_amount")
+                        or fallback_outstanding
+                        or fields.get("outstanding_amount")
+                    )
+                    derived_partial = _derive_partial_payment(gross_amount, outstanding_amount)
+                    local_partial = fields.get("partial_payment")
+                    local_partial_raw = fields.get("partial_payment_raw")
+                    if vision_partial is not None and not _is_derived_partial_payment(vision_partial_raw):
+                        partial, partial_raw = vision_partial, vision_partial_raw
+                    elif fallback_partial is not None:
+                        partial, partial_raw = fallback_partial, fallback_raw
+                    elif local_partial is not None and not _is_derived_partial_payment(local_partial_raw) and not _is_legacy_sap_derived_partial(local_partial_raw):
+                        partial, partial_raw = local_partial, local_partial_raw
+                    elif vision_partial is not None:
+                        partial, partial_raw = vision_partial, vision_partial_raw
+                    elif local_partial is not None and not _is_legacy_sap_derived_partial(local_partial_raw):
+                        partial, partial_raw = local_partial, local_partial_raw
+                    else:
+                        partial = derived_partial
+                        partial_raw = (
+                            f"DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING | "
+                            f"Grand Total={gross_amount} | Outstanding={outstanding_amount}"
+                            if derived_partial is not None
+                            else None
+                        )
                     partial, corrected = _normalize_partial_payment_scale(
                         partial,
-                        vision.get("grand_total"),
+                        gross_amount,
                         expected_nominal,
                     )
                     if corrected and partial_raw:
@@ -778,6 +933,10 @@ def ocr_document(
                 # Replace any legacy/generic date with the strict
                 # invoice/faktur issue date. If the label is not readable, clear
                 # the stale value rather than showing a due/delivery date.
+                # The paired visual pass covers the same combined file. Its
+                # strict invoice fields are authoritative; null means the value
+                # was not supported by the current visual read and clears stale
+                # values from older OCR/SAP-derived runs.
                 paired.doc_date = vision.get("invoice_date")
                 strict_grand_total = vision.get("grand_total")
                 paired.nominal = (
@@ -795,10 +954,32 @@ def ocr_document(
                 # the parsed text result. Persist once on Billing to prevent
                 # double subtraction in reconciliation.
                 vision_partial, vision_partial_raw = partial_payment_summary(vision)
-                billing_text = str(vision.get("billing_ocr_text") or "")
+                billing_text = str(vision.get("billing_ocr_text") or vision.get("ocr_text") or "")
                 fallback_partial, fallback_raw = _extract_partial_payments(billing_text)
-                paired_partial = vision_partial if vision_partial is not None else fallback_partial
-                paired_partial_raw = vision_partial_raw if vision_partial is not None else fallback_raw
+                fallback_outstanding, _ = _extract_outstanding_amount(billing_text)
+                derived_partial = _derive_partial_payment(
+                    strict_grand_total,
+                    vision.get("outstanding_amount") or fallback_outstanding,
+                )
+                paired_existing_raw = paired.partial_payment_raw
+                if vision_partial is not None and not _is_derived_partial_payment(vision_partial_raw):
+                    paired_partial, paired_partial_raw = vision_partial, vision_partial_raw
+                elif fallback_partial is not None:
+                    paired_partial, paired_partial_raw = fallback_partial, fallback_raw
+                elif paired.partial_payment is not None and not _is_derived_partial_payment(paired_existing_raw) and not _is_legacy_sap_derived_partial(paired_existing_raw):
+                    paired_partial, paired_partial_raw = paired.partial_payment, paired_existing_raw
+                elif vision_partial is not None:
+                    paired_partial, paired_partial_raw = vision_partial, vision_partial_raw
+                elif paired.partial_payment is not None and not _is_legacy_sap_derived_partial(paired_existing_raw):
+                    paired_partial, paired_partial_raw = paired.partial_payment, paired_existing_raw
+                else:
+                    paired_partial = derived_partial
+                    paired_partial_raw = (
+                        f"DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING | "
+                        f"Grand Total={strict_grand_total} | Outstanding={vision.get('outstanding_amount') or fallback_outstanding}"
+                        if derived_partial is not None
+                        else None
+                    )
                 paired_partial, corrected = _normalize_partial_payment_scale(
                     paired_partial,
                     strict_grand_total,
@@ -986,7 +1167,12 @@ def reconcile_batch(db: Session, batch_id: int, *, branch: str | None = None) ->
                         "SPJ belum lengkap: nomor SPJ belum tersedia/terbaca pada Billing dan evidence pasangan tidak ditemukan. "
                         "Proses reconciliation tetap dilanjutkan."
                     )
-            billing_partial = physical.partial_payment or Decimal("0.00")
+            billing_partial, spj_partial, partial_conflict, source_note = _resolve_partial_payment_sources(
+                physical.partial_payment,
+                spj_partial,
+            )
+            if source_note:
+                partial_note = f"{partial_note}; {source_note}" if partial_note else source_note
             net_nominal = _net_document_amount(physical.nominal, billing_partial, spj_partial)
             difference = sap.nominal - net_nominal if net_nominal is not None else Decimal("0.00")
 
@@ -1016,6 +1202,8 @@ def reconcile_batch(db: Session, batch_id: int, *, branch: str | None = None) ->
             if not billing_match:
                 status = "EXCEPTION"
             elif not nominal_evaluated:
+                status = "REVIEW"
+            elif partial_conflict:
                 status = "REVIEW"
             elif nominal_conflict or date_conflict:
                 status = "EXCEPTION"
@@ -1104,11 +1292,12 @@ def _control_evidence_complete(row: DocumentControlEvidence | None) -> bool:
         row.bm_signature_status,
         row.checker_signature_status,
     )
+    # UNKNOWN is informational because OCR/vision may not read the ink reliably.
+    # Only an explicit MISSING result blocks the signature control; authenticity
+    # and the readability/matching of stamp text are outside this check.
     if any(status == "MISSING" for status in signature_statuses):
         return False
-    if row.receiver_stamp_status != "PRESENT":
-        return False
-    return row.stamp_customer_match_status == "MATCH"
+    return row.receiver_stamp_status == "PRESENT"
 
 
 def _refresh_visual_pair(
@@ -1303,7 +1492,7 @@ def vouch_spj(db: Session, *, branch: str | None = None) -> list[VouchingResult]
                     rule = None
                     remarks = (
                         "Nomor SPJ cocok dan seluruh control evidence wajib terdeteksi lengkap: "
-                        "tanda tangan serta stempel sesuai."
+                        "tanda tangan serta keberadaan stempel terdeteksi."
                     )
                 else:
                     status = "REVIEW"

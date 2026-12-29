@@ -485,7 +485,94 @@ def test_visible_but_unreadable_stamp_requires_review(monkeypatch, tmp_path):
             select(DocumentControlEvidence).where(DocumentControlEvidence.document_id == doc.id)
         )
         assert row.receiver_stamp_status == "PRESENT"
-        assert row.stamp_customer_match_status == "REVIEW"
-        assert row.review_required is True
-        assert "stempel" in (row.review_reasons or "").lower()
-        assert payload["review_required"] is True
+        assert row.stamp_customer_match_status == "NOT_EVALUATED"
+        assert row.review_required is False
+        assert payload["review_required"] is False
+
+
+def test_billing_vision_runs_when_text_layer_has_core_fields_but_no_partial_payment(monkeypatch, tmp_path):
+    monkeypatch.setattr(vouching, "extract_text", lambda path: (
+        "Billing Document: 8501735930\n"
+        "Tanggal Faktur: 24/08/2026\n"
+        "Grand Total: 3.000.000",
+        "PDF_TEXT",
+    ))
+    monkeypatch.setattr(vouching, "vision_available", lambda: True)
+    captured = {"called": False}
+
+    def fake_vision(*args, **kwargs):
+        captured["called"] = True
+        payload = _vision_payload()
+        payload["billing_document"] = "8501735930"
+        payload["invoice_date"] = date(2026, 8, 24)
+        payload["grand_total"] = Decimal("3000000.00")
+        payload["partial_payments"] = [
+            {"amount": Decimal("650000.00"), "date": date(2026, 8, 25), "reference": "Payment received"}
+        ]
+        return payload
+
+    monkeypatch.setattr(vouching, "analyze_document_vision", fake_vision)
+    fake_pdf = tmp_path / "santoso-billing.pdf"
+    fake_pdf.write_bytes(b"%PDF-test")
+
+    with Session(_engine()) as db:
+        doc = Document(
+            file_name=fake_pdf.name,
+            file_type="PDF",
+            document_type="BILLING",
+            file_hash="billing-partial-vision-hash",
+            storage_path=str(fake_pdf),
+            branch="KEDIRI",
+        )
+        db.add(doc)
+        db.flush()
+        billing = PhysicalBilling(document_id=doc.id)
+        db.add(billing)
+        db.commit()
+
+        result = vouching.ocr_document(db, doc.id)
+        db.refresh(billing)
+
+        assert captured["called"] is True
+        assert result["vision"] is not None
+        assert billing.partial_payment == Decimal("650000.00")
+
+
+def test_visual_controls_run_even_when_spj_has_text_layer(monkeypatch, tmp_path):
+    import app.services.vision_evidence as vision_module
+
+    monkeypatch.setattr(vision_module, "vision_available", lambda: True)
+    captured = {"called": False}
+
+    def fake_vision(*args, **kwargs):
+        captured["called"] = True
+        return _vision_payload()
+
+    monkeypatch.setattr(vision_module, "analyze_document_vision", fake_vision)
+    fake_pdf = tmp_path / "spj-with-text-layer.pdf"
+    fake_pdf.write_bytes(b"%PDF-test")
+
+    with Session(_engine()) as db:
+        doc = Document(
+            file_name=fake_pdf.name,
+            file_type="PDF",
+            document_type="SPJ",
+            file_hash="spj-text-layer-vision-hash",
+            storage_path=str(fake_pdf),
+            branch="KEDIRI",
+        )
+        db.add(doc)
+        db.flush()
+        db.add(SPJ(document_id=doc.id, no_spj="2540165212"))
+        db.commit()
+
+        payload = analyze_and_persist_control_evidence(
+            db,
+            doc.id,
+            expected_customer="TB JOYO ARJUNO PRIGEN",
+            ocr_text="No SPJ: 2540165212\nPenerima\nDriver\nSatpam\nBranch Manager\nChecker",
+            ocr_engine="PDF_TEXT",
+        )
+
+        assert captured["called"] is True
+        assert payload["vision_used"] is True
