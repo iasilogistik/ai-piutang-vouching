@@ -260,11 +260,15 @@ def _vision_evidence(vision: dict[str, Any], *, expected_customer: str | None) -
     stamp_text = stamp_value.get("text")
     # This workflow evaluates stamp presence only. Reading or matching the
     # stamp's printed name is informational and must not block automatic PASS.
-    stamp_match = {
-        "status": "NOT_EVALUATED",
-        "confidence": stamp_value.get("confidence") or 0.0,
-        "remarks": "Pemeriksaan hanya memastikan keberadaan stempel; nama stempel tidak dievaluasi.",
-    }
+    stamp_match = (
+        compare_stamp_to_customer(stamp_text, expected_customer)
+        if stamp_text
+        else {
+            "status": "NOT_EVALUATED",
+            "confidence": stamp_value.get("confidence") or 0.0,
+            "remarks": "Pemeriksaan hanya memastikan keberadaan stempel; nama stempel tidak dievaluasi.",
+        }
+    )
     result["receiver_stamp"] = {
         "status": stamp_status if stamp_status in {"PRESENT", "MISSING", "UNKNOWN"} else "UNKNOWN",
         "confidence": stamp_value.get("confidence") or 0.0,
