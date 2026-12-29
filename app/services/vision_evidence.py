@@ -182,14 +182,14 @@ Baca SELURUH halaman yang diberikan. Return ONLY valid JSON tanpa markdown denga
     {{"amount": number, "date": "YYYY-MM-DD"|null, "reference": string|null}}
   ],
   "signatures": {{
-    "receiver": {{"status":"PRESENT|MISSING|UNCLEAR","confidence":0.0,"page_number":1|null}},
-    "driver": {{"status":"PRESENT|MISSING|UNCLEAR","confidence":0.0,"page_number":1|null}},
-    "security": {{"status":"PRESENT|MISSING|UNCLEAR","confidence":0.0,"page_number":1|null}},
-    "bm": {{"status":"PRESENT|MISSING|UNCLEAR","confidence":0.0,"page_number":1|null}},
-    "checker": {{"status":"PRESENT|MISSING|UNCLEAR","confidence":0.0,"page_number":1|null}}
+    "receiver": {{"status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE","confidence":0.0,"page_number":1|null}},
+    "driver": {{"status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE","confidence":0.0,"page_number":1|null}},
+    "security": {{"status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE","confidence":0.0,"page_number":1|null}},
+    "bm": {{"status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE","confidence":0.0,"page_number":1|null}},
+    "checker": {{"status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE","confidence":0.0,"page_number":1|null}}
   }},
   "stamp": {{
-    "status":"PRESENT|MISSING|UNCLEAR",
+    "status":"PRESENT|MISSING|UNCLEAR|NOT_APPLICABLE",
     "text": string|null,
     "confidence":0.0,
     "page_number":1|null
@@ -201,6 +201,7 @@ Aturan:
 - PRESENT tanda tangan berarti ada coretan/garis tinta/tanda tangan tulisan tangan pada area atau garis tanda tangan role tersebut. Jangan menilai siapa penandatangan atau keaslian tanda tangan.
 - Periksa secara visual setiap area penerima, driver, satpam/security, checker, dan BM. Untuk BM, periksa area bertanda Branch Manager/BM, termasuk coretan yang berada di atas, di bawah, atau melintasi garis tanda tangan.
 - Jangan menyimpulkan MISSING hanya karena tulisan tanda tangan tidak dapat dibaca oleh OCR. MISSING hanya jika area tanda tangan terlihat jelas kosong; gunakan UNCLEAR jika area terpotong, tertutup, atau kualitas gambar tidak cukup.
+- Gunakan NOT_APPLICABLE hanya jika role tersebut memang tidak tercetak pada template SPJ; jangan gunakan NOT_APPLICABLE hanya karena tanda tangannya tidak terlihat.
 - PRESENT stempel berarti ada cap/stempel visual. Jika cap terlihat tetapi tulisannya tidak terbaca, status tetap PRESENT dan text=null. Nama stempel tidak perlu dicocokkan dengan nama pelanggan.
 - invoice_date WAJIB berarti tanggal penerbitan Faktur/Billing/Invoice yang tercetak pada dokumen fisik. JANGAN pernah memakai Due Date, Payment Due, Net Due, Jatuh Tempo, Tanggal Jatuh Tempo, atau Batas Pembayaran sebagai invoice_date. Jika hanya tanggal jatuh tempo yang terbaca dan tanggal faktur tidak dapat dipastikan, kembalikan invoice_date=null.
 - outstanding_amount hanya diisi jika nilai Outstanding, Sisa Tagihan, Balance Due, atau Amount Due tercetak jelas pada dokumen. Jangan mengambil tanggal jatuh tempo sebagai nominal outstanding.
