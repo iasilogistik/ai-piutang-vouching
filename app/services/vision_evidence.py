@@ -17,7 +17,7 @@ import httpx
 
 AI_GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
 DEFAULT_VISION_MODEL = "openai/gpt-5.4-mini-fast"
-MAX_PAGES = 3
+MAX_PAGES = 8
 logger = logging.getLogger(__name__)
 
 
@@ -49,13 +49,14 @@ def _image_data_urls(path: str, *, max_pages: int = MAX_PAGES) -> list[str]:
         pdf = fitz.open(path)
         try:
             for page in list(pdf)[:max_pages]:
-                pix = page.get_pixmap(matrix=fitz.Matrix(1.8, 1.8), alpha=False)
+                # Keep page coverage broad while controlling payload size and latency.
+                pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
                 image = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-                if image.width > 1400:
-                    ratio = 1400 / image.width
-                    image = image.resize((1400, max(1, int(image.height * ratio))))
+                if image.width > 1280:
+                    ratio = 1280 / image.width
+                    image = image.resize((1280, max(1, int(image.height * ratio))))
                 output = io.BytesIO()
-                image.save(output, format="JPEG", quality=72, optimize=True)
+                image.save(output, format="JPEG", quality=68, optimize=True)
                 images.append(output.getvalue())
         finally:
             pdf.close()
@@ -63,11 +64,11 @@ def _image_data_urls(path: str, *, max_pages: int = MAX_PAGES) -> list[str]:
         from PIL import Image
 
         image = Image.open(path).convert("RGB")
-        if image.width > 1400:
-            ratio = 1400 / image.width
-            image = image.resize((1400, max(1, int(image.height * ratio))))
+        if image.width > 1280:
+            ratio = 1280 / image.width
+            image = image.resize((1280, max(1, int(image.height * ratio))))
         output = io.BytesIO()
-        image.save(output, format="JPEG", quality=75, optimize=True)
+        image.save(output, format="JPEG", quality=70, optimize=True)
         images.append(output.getvalue())
 
     return ["data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii") for raw in images]
@@ -173,6 +174,7 @@ Baca SELURUH halaman yang diberikan. Return ONLY valid JSON tanpa markdown denga
   "billing_document": string|null,
   "invoice_date": "YYYY-MM-DD"|null,
   "grand_total": number|null,
+  "outstanding_amount": number|null,
   "spj_number": string|null,
   "delivery_order_number": string|null,
   "receiver_name": string|null,
@@ -196,12 +198,15 @@ Baca SELURUH halaman yang diberikan. Return ONLY valid JSON tanpa markdown denga
 }}
 
 Aturan:
-- PRESENT tanda tangan = ada coretan/tanda tangan visual pada kotak/area role tersebut. Jangan menilai siapa penandatangan atau autentik/tidak.
-- PRESENT stempel = ada cap/stempel visual. Jika cap terlihat tetapi tulisannya tidak terbaca, status tetap PRESENT dan text=null.
-- receiver_name hanya isi jika nama penerima tertulis/terbaca pada area penerima/diterima customer.
+- PRESENT tanda tangan berarti ada coretan/garis tinta/tanda tangan tulisan tangan pada area atau garis tanda tangan role tersebut. Jangan menilai siapa penandatangan atau keaslian tanda tangan.
+- Periksa secara visual setiap area penerima, driver, satpam/security, checker, dan BM. Untuk BM, periksa area bertanda Branch Manager/BM, termasuk coretan yang berada di atas, di bawah, atau melintasi garis tanda tangan.
+- Jangan menyimpulkan MISSING hanya karena tulisan tanda tangan tidak dapat dibaca oleh OCR. MISSING hanya jika area tanda tangan terlihat jelas kosong; gunakan UNCLEAR jika area terpotong, tertutup, atau kualitas gambar tidak cukup.
+- PRESENT stempel berarti ada cap/stempel visual. Jika cap terlihat tetapi tulisannya tidak terbaca, status tetap PRESENT dan text=null. Nama stempel tidak perlu dicocokkan dengan nama pelanggan.
 - invoice_date WAJIB berarti tanggal penerbitan Faktur/Billing/Invoice yang tercetak pada dokumen fisik. JANGAN pernah memakai Due Date, Payment Due, Net Due, Jatuh Tempo, Tanggal Jatuh Tempo, atau Batas Pembayaran sebagai invoice_date. Jika hanya tanggal jatuh tempo yang terbaca dan tanggal faktur tidak dapat dipastikan, kembalikan invoice_date=null.
-- partial_payments hanya untuk pembayaran sebagian/pelunasan sebagian/payment history yang eksplisit, termasuk istilah DP, payment received, telah dibayar, pembayaran terdahulu, atau nilai yang jelas mengurangi grand total menjadi outstanding/net amount. Jangan masukkan grand_total sebagai partial payment.
-- Nilai SAP di atas hanya referensi rekonsiliasi. Jangan mengubah hasil pembacaan gambar agar cocok dengan SAP. Jika ada partial payment yang eksplisit dan grand_total - partial payment = nominal SAP, tetap laporkan nilai yang benar-benar terlihat pada dokumen.
+- outstanding_amount hanya diisi jika nilai Outstanding, Sisa Tagihan, Balance Due, atau Amount Due tercetak jelas pada dokumen. Jangan mengambil tanggal jatuh tempo sebagai nominal outstanding.
+- partial_payments hanya untuk pembayaran sebagian/pelunasan sebagian/payment history yang eksplisit, termasuk istilah DP, payment received, telah dibayar, atau pembayaran terdahulu. Jangan masukkan grand_total sebagai partial payment.
+- Jika tidak ada label pembayaran tetapi Grand Total dan Outstanding/Sisa Tagihan sama-sama tercetak jelas pada Billing yang sama, isi kedua field tersebut; sistem akan menghitung Grand Total dikurangi Outstanding sebagai pembayaran sebelumnya.
+- Nilai SAP di atas hanya referensi rekonsiliasi. Jangan mengubah hasil pembacaan gambar agar cocok dengan SAP.
 - Jika nilai tidak yakin, gunakan null/UNCLEAR dan confidence rendah. Jangan mengarang.
 - Gunakan angka IDR tanpa separator ribuan, contoh 5644800.
 """.strip()
@@ -326,6 +331,7 @@ Aturan:
         "billing_document": str(parsed.get("billing_document") or "").strip() or None,
         "invoice_date": _normalize_date(parsed.get("invoice_date")),
         "grand_total": _normalize_amount(parsed.get("grand_total")),
+        "outstanding_amount": _normalize_amount(parsed.get("outstanding_amount")),
         "spj_number": str(parsed.get("spj_number") or "").strip() or None,
         "delivery_order_number": str(parsed.get("delivery_order_number") or "").strip() or None,
         "receiver_name": None,
@@ -346,13 +352,44 @@ def partial_payment_summary(vision: dict[str, Any] | None) -> tuple[Decimal | No
     if not vision:
         return None, None
     rows = vision.get("partial_payments") or []
-    amounts = [row.get("amount") for row in rows if isinstance(row, dict) and row.get("amount") is not None]
-    if not amounts:
+    unique_rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("amount") is None:
+            continue
+        key = (
+            str(row.get("amount")),
+            str(row.get("date") or ""),
+            str(row.get("reference") or "").strip().casefold(),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique_rows.append(row)
+
+    if unique_rows:
+        total = sum(
+            (Decimal(str(row["amount"])) for row in unique_rows),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"))
+        raw = "; ".join(
+            f"{row.get('date') or '-'} | {row.get('amount')} | {row.get('reference') or '-'}"
+            for row in unique_rows
+        )
+        return total, raw or None
+
+    gross = vision.get("grand_total")
+    outstanding = vision.get("outstanding_amount")
+    if gross is None or outstanding is None:
         return None, None
-    total = sum((Decimal(str(value)) for value in amounts), Decimal("0.00")).quantize(Decimal("0.01"))
-    raw = "; ".join(
-        f"{row.get('date') or '-'} | {row.get('amount')} | {row.get('reference') or '-'}"
-        for row in rows
-        if isinstance(row, dict)
+    gross_value = Decimal(str(gross)).quantize(Decimal("0.01"))
+    outstanding_value = Decimal(str(outstanding)).quantize(Decimal("0.01"))
+    if gross_value <= 0 or outstanding_value < 0 or outstanding_value > gross_value:
+        return None, None
+    derived = (gross_value - outstanding_value).quantize(Decimal("0.01"))
+    if derived <= 0:
+        return None, None
+    return derived, (
+        f"DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING | "
+        f"Grand Total={gross_value} | Outstanding={outstanding_value}"
     )
-    return total, raw or None
