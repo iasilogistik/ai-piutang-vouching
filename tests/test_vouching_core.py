@@ -218,7 +218,7 @@ def test_spj_normalization_recovers_spaces_inside_official_branch_code():
         "Tanggal Pengiriman: 24-08-2026"
     )
 
-    assert fields["no_spj_raw"] == "SPJ/S4 1C/202608/2501787882"
+    assert fields["no_spj_raw"] == "SPJ/S41C/202608/2501787882"
     assert fields["no_spj"] == "2501787882"
     assert _normalize_spj_number("SPJ/S4 1C/202608/2501787882") == "2501787882"
     wrapped = parse_document_fields("No SPJ: SPJ/S4\n1C/202608/2501787882")
