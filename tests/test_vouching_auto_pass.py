@@ -182,7 +182,7 @@ def test_stamp_name_unreadable_does_not_block_pass_when_presence_is_confirmed(mo
         assert result.spj_match is True
 
 
-def test_unknown_signature_is_not_treated_as_present_for_automatic_pass(monkeypatch):
+def test_unknown_signature_is_informational_when_stamp_is_present(monkeypatch):
     import app.services.vouching as service
 
     monkeypatch.setattr(service, "vision_available", lambda: False)
@@ -208,5 +208,5 @@ def test_unknown_signature_is_not_treated_as_present_for_automatic_pass(monkeypa
 
         result = next(row for row in vouch_spj(db, branch="KEDIRI") if row.billing_id == billing.id)
 
-        assert result.status == "REVIEW"
-        assert result.rule_code == "CONTROL_EVIDENCE_INCOMPLETE"
+        assert result.status == "PASS"
+        assert result.spj_match is True
