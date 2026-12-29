@@ -623,7 +623,16 @@ def upload_combined_document(file: UploadFile = File(...), branch: str | None = 
                                                      "file_hash": spj_doc.file_hash, "source_mode": "COMBINED",
                                                      "billing_document_id": billing_doc.id}, branch=spj_doc.branch)
         spj_analysis = ocr_document(db, spj_doc.id)
-        control_evidence = analyze_and_persist_control_evidence(db, spj_doc.id)
+        # Reuse the visual pass already made for the combined file where possible.
+        # This avoids a second expensive vision request while still inspecting
+        # signatures and stamp even when the PDF has a selectable text layer.
+        control_evidence = analyze_and_persist_control_evidence(
+            db,
+            spj_doc.id,
+            vision_result=spj_analysis.get("vision") or billing_analysis.get("vision"),
+            ocr_text=spj_analysis.get("ocr_text") or billing_analysis.get("ocr_text"),
+            ocr_engine=spj_analysis.get("engine") or billing_analysis.get("engine"),
+        )
         record_audit(db, entity_type="DOCUMENT", entity_id=spj_doc.id, action="AUTO_EXTRACT",
                      actor=uploaded_by, status_to="EXTRACTED",
                      metadata={"engine": spj_analysis.get("engine"), "confidence": spj_analysis.get("confidence"),
