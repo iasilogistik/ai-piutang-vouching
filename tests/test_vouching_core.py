@@ -12,6 +12,7 @@ from app.services.vouching import (
     _norm_key,
     _parse_amount,
     _parse_date,
+    _resolve_partial_payment_sources,
 )
 
 
@@ -267,3 +268,27 @@ def test_due_date_is_not_parsed_as_outstanding_amount():
 
     assert fields["outstanding_amount"] is None
     assert fields["partial_payment"] is None
+
+
+def test_same_partial_payment_in_billing_and_spj_is_deducted_once():
+    billing, spj, conflict, note = _resolve_partial_payment_sources(
+        Decimal("4500200.00"),
+        Decimal("4500200.00"),
+    )
+
+    assert billing == Decimal("4500200.00")
+    assert spj == Decimal("0.00")
+    assert conflict is False
+    assert "dikurangkan satu kali" in note
+
+
+def test_different_partial_payments_in_billing_and_spj_are_not_added_automatically():
+    billing, spj, conflict, note = _resolve_partial_payment_sources(
+        Decimal("4500200.00"),
+        Decimal("1000000.00"),
+    )
+
+    assert billing == Decimal("4500200.00")
+    assert spj == Decimal("0.00")
+    assert conflict is True
+    assert "berbeda" in note
