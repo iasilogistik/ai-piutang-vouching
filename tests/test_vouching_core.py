@@ -221,6 +221,8 @@ def test_spj_normalization_recovers_spaces_inside_official_branch_code():
     assert fields["no_spj_raw"] == "SPJ/S4 1C/202608/2501787882"
     assert fields["no_spj"] == "2501787882"
     assert _normalize_spj_number("SPJ/S4 1C/202608/2501787882") == "2501787882"
+    wrapped = parse_document_fields("No SPJ: SPJ/S4\n1C/202608/2501787882")
+    assert wrapped["no_spj"] == "2501787882"
 
 
 def test_invoice_date_parser_recovers_ocr_missing_spaces_in_indonesian_month():
