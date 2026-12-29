@@ -306,10 +306,12 @@ def _derive_partial_payment(
 
 
 def _is_derived_partial_payment(raw: str | None) -> bool:
+    return (raw or "").upper().startswith("DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING")
+
+
+def _is_legacy_sap_derived_partial(raw: str | None) -> bool:
     normalized = (raw or "").upper()
-    return normalized.startswith("DERIVED_FROM_GRAND_TOTAL_MINUS_OUTSTANDING") or (
-        "DERIVED" in normalized and "SAP" in normalized
-    )
+    return "DERIVED" in normalized and "SAP" in normalized
 
 
 def _normalize_partial_payment_scale(
@@ -799,11 +801,11 @@ def ocr_document(
                         partial, partial_raw = vision_partial, vision_partial_raw
                     elif fallback_partial is not None:
                         partial, partial_raw = fallback_partial, fallback_raw
-                    elif local_partial is not None and not _is_derived_partial_payment(local_partial_raw):
+                    elif local_partial is not None and not _is_derived_partial_payment(local_partial_raw) and not _is_legacy_sap_derived_partial(local_partial_raw):
                         partial, partial_raw = local_partial, local_partial_raw
                     elif vision_partial is not None:
                         partial, partial_raw = vision_partial, vision_partial_raw
-                    elif local_partial is not None:
+                    elif local_partial is not None and not _is_legacy_sap_derived_partial(local_partial_raw):
                         partial, partial_raw = local_partial, local_partial_raw
                     else:
                         partial = derived_partial
@@ -953,11 +955,11 @@ def ocr_document(
                     paired_partial, paired_partial_raw = vision_partial, vision_partial_raw
                 elif fallback_partial is not None:
                     paired_partial, paired_partial_raw = fallback_partial, fallback_raw
-                elif paired.partial_payment is not None and not _is_derived_partial_payment(paired_existing_raw):
+                elif paired.partial_payment is not None and not _is_derived_partial_payment(paired_existing_raw) and not _is_legacy_sap_derived_partial(paired_existing_raw):
                     paired_partial, paired_partial_raw = paired.partial_payment, paired_existing_raw
                 elif vision_partial is not None:
                     paired_partial, paired_partial_raw = vision_partial, vision_partial_raw
-                elif paired.partial_payment is not None:
+                elif paired.partial_payment is not None and not _is_legacy_sap_derived_partial(paired_existing_raw):
                     paired_partial, paired_partial_raw = paired.partial_payment, paired_existing_raw
                 else:
                     paired_partial = derived_partial
